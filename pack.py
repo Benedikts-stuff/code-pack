@@ -1,64 +1,100 @@
-import os
-import sys
+"""Pack a code directory into a single Markdown file for chat-based LLMs.
+
+The output starts with an ASCII file tree of the target directory, followed by
+the contents of every included file in a fenced code block. Files are filtered
+by built-in ignore lists, an optional extension whitelist, a size limit and
+every ``.gitignore`` between a file and the target directory. The result is
+written to ``packed.md`` in the current working directory and copied to the
+clipboard.
+"""
+
+from __future__ import annotations
+
 import argparse
-import pathspec
+import os
 import subprocess
+import sys
 from functools import lru_cache
 from pathlib import Path
+from typing import Optional, Sequence
 
-IGNORE_DIRS = {
-    ".git",
-    ".idea",
-    ".vscode",
-    "__pycache__",
-    "venv",
-    "env",
-    "node_modules",
-    "lib",
-    "dist",
-    "build",
-    "out",
-    "target",
-    "data",
-    "figures",
-    "assets",
-    "public",
-    "docs",
-    "logs",
-}
+import pathspec
 
-IGNORE_EXTS = {
-    ".pyc",
-    ".pyo",
-    ".pyd",
-    ".so",
-    ".dll",
-    ".class",
-    ".exe",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".gif",
-    ".pdf",
-    ".zip",
-    ".tar",
-    ".gz",
-    ".csv",
-    ".tsv",
-    ".jsonl",
-    ".parquet",
-    ".npy",
-    ".npz",
-    ".sqlite",
-    ".db",
-    ".lock",
-    ".yaml",
-    ".json",
-}
+#: Name of the generated file. Files with this name are never packed.
+OUTPUT_FILENAME = "packed.md"
+
+#: Files larger than this (in KiB) are replaced by a placeholder.
+MAX_FILE_SIZE_KB = 500
+
+#: Directory names that are never descended into.
+IGNORE_DIRS = frozenset(
+    {
+        ".git",
+        ".idea",
+        ".vscode",
+        "__pycache__",
+        "venv",
+        "env",
+        "node_modules",
+        "lib",
+        "dist",
+        "build",
+        "out",
+        "target",
+        "data",
+        "figures",
+        "assets",
+        "public",
+        "docs",
+        "logs",
+    }
+)
+
+#: File extensions (lowercase, with leading dot) that are never packed.
+IGNORE_EXTS = frozenset(
+    {
+        ".pyc",
+        ".pyo",
+        ".pyd",
+        ".so",
+        ".dll",
+        ".class",
+        ".exe",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".pdf",
+        ".zip",
+        ".tar",
+        ".gz",
+        ".csv",
+        ".tsv",
+        ".jsonl",
+        ".parquet",
+        ".npy",
+        ".npz",
+        ".sqlite",
+        ".db",
+        ".lock",
+        ".yaml",
+        ".json",
+    }
+)
+
+# Glyphs of the ASCII file tree.
+TREE_BRANCH = "├── "
+TREE_LAST = "└── "
+TREE_PIPE = "│   "
+TREE_SPACE = "    "
 
 
 @lru_cache(maxsize=None)
-def get_gitignore_spec(dir_path: Path):
+def load_gitignore(dir_path: Path) -> Optional[pathspec.PathSpec]:
+    """Return the parsed ``.gitignore`` of ``dir_path``, or ``None`` if it has none.
+
+    Results are cached per directory for the lifetime of the process.
+    """
     gitignore_path = dir_path / ".gitignore"
     if gitignore_path.is_file():
         with open(gitignore_path, "r", encoding="utf-8") as f:
@@ -67,28 +103,22 @@ def get_gitignore_spec(dir_path: Path):
     return None
 
 
-def ignore(path: Path, base_dir: Path, allowed_exts=None) -> bool:
-    if path.name.startswith(".") and path.name not in [".", ".."]:
-        return True
-    if "packed.md" == path.name:
-        return True
-    if path.is_dir() and path.name in IGNORE_DIRS:
-        return True
-    if path.is_file() and path.suffix.lower() in IGNORE_EXTS:
-        return True
+def is_gitignored(path: Path, is_dir: bool, base_dir: Path) -> bool:
+    """Check ``path`` against every ``.gitignore`` from its directory up to ``base_dir``.
 
-    if path.is_file() and allowed_exts is not None:
-        if path.suffix.lower() not in allowed_exts:
-            return True
-
-    current_dir = path if path.is_dir() else path.parent
+    The search starts at ``path`` itself for directories and at its parent for
+    files. Patterns are matched against the path relative to the directory that
+    holds the ``.gitignore``; directories get a trailing ``/`` so that patterns
+    like ``build/`` apply.
+    """
+    current_dir = path if is_dir else path.parent
 
     while True:
-        spec = get_gitignore_spec(current_dir)
+        spec = load_gitignore(current_dir)
         if spec:
             try:
                 rel_path = path.relative_to(current_dir).as_posix()
-                if path.is_dir() and not rel_path.endswith("/"):
+                if is_dir and not rel_path.endswith("/"):
                     rel_path += "/"
 
                 if spec.match_file(rel_path):
@@ -103,34 +133,75 @@ def ignore(path: Path, base_dir: Path, allowed_exts=None) -> bool:
     return False
 
 
-def generate_filetree(
-    dir_path: Path, base_dir: Path, allowed_exts=None, prefix: str = ""
-) -> str:
-    tree_str = ""
+def is_ignored(
+    path: Path, base_dir: Path, allowed_exts: Optional[set[str]] = None
+) -> bool:
+    """Decide whether ``path`` is left out of the tree and the file contents.
 
-    paths = sorted(
-        [p for p in dir_path.iterdir() if not ignore(p, base_dir, allowed_exts)],
-        key=lambda x: (x.is_file(), x.name.lower()),
+    Checks, in order: dot names, the output file name, :data:`IGNORE_DIRS`
+    (directories only), :data:`IGNORE_EXTS` and the ``allowed_exts`` whitelist
+    (files only, case-insensitive), and finally the ``.gitignore`` chain up to
+    ``base_dir``. ``allowed_exts`` holds lowercase extensions with a leading
+    dot; ``None`` disables the whitelist.
+    """
+    name = path.name
+    if name.startswith(".") and name not in (".", ".."):
+        return True
+    if name == OUTPUT_FILENAME:
+        return True
+
+    is_dir = path.is_dir()
+    if is_dir and name in IGNORE_DIRS:
+        return True
+
+    is_file = path.is_file()
+    suffix = path.suffix.lower()
+    if is_file and suffix in IGNORE_EXTS:
+        return True
+    if is_file and allowed_exts is not None and suffix not in allowed_exts:
+        return True
+
+    return is_gitignored(path, is_dir, base_dir)
+
+
+def build_tree(
+    dir_path: Path,
+    base_dir: Path,
+    allowed_exts: Optional[set[str]] = None,
+    prefix: str = "",
+) -> str:
+    """Render the ASCII tree below ``dir_path`` (directories first, then files).
+
+    Entries are sorted case-insensitively within each group. Every line ends
+    with a newline; the root directory itself is not included.
+    """
+    entries = sorted(
+        [p for p in dir_path.iterdir() if not is_ignored(p, base_dir, allowed_exts)],
+        key=lambda p: (p.is_file(), p.name.lower()),
     )
 
-    pointers = [("├── " if i < len(paths) - 1 else "└── ") for i in range(len(paths))]
+    lines = []
+    for index, entry in enumerate(entries):
+        is_last = index == len(entries) - 1
+        pointer = TREE_LAST if is_last else TREE_BRANCH
+        lines.append(f"{prefix}{pointer}{entry.name}\n")
+        if entry.is_dir():
+            child_prefix = prefix + (TREE_SPACE if is_last else TREE_PIPE)
+            lines.append(build_tree(entry, base_dir, allowed_exts, child_prefix))
 
-    for pointer, path in zip(pointers, paths):
-        tree_str += f"{prefix}{pointer}{path.name}\n"
-        if path.is_dir():
-            extension = "│   " if pointer == "├── " else "    "
-            tree_str += generate_filetree(
-                path, base_dir, prefix=prefix + extension, allowed_exts=allowed_exts
-            )
-
-    return tree_str
+    return "".join(lines)
 
 
 def copy_to_clipboard(text: str) -> bool:
+    """Copy ``text`` with pbcopy (macOS), xclip (Linux) or clip (Windows).
+
+    Prints the error and returns ``False`` if the command fails. On other
+    platforms nothing is copied and ``True`` is returned.
+    """
     try:
         if sys.platform == "darwin":
             subprocess.run("pbcopy", text=True, input=text, check=True)
-        elif sys.platform == "linux" or sys.platform == "linux2":
+        elif sys.platform == "linux":
             subprocess.run(
                 ["xclip", "-selection", "clipboard"], text=True, input=text, check=True
             )
@@ -142,39 +213,46 @@ def copy_to_clipboard(text: str) -> bool:
         return False
 
 
-def generate_markdown(base_dir_path: str, output_file: str, allowed_exts=None) -> None:
+def generate_markdown(
+    base_dir_path: str, output_file: str, allowed_exts: Optional[set[str]] = None
+) -> None:
+    """Pack ``base_dir_path`` into ``output_file`` and copy the result to the clipboard."""
     base_dir = Path(base_dir_path).resolve()
 
     if not base_dir.is_dir():
         print(f"Directory '{base_dir_path}' does not exist")
         return
 
-    content_lines = []
-    content_lines.append(f"# Codebase: `{base_dir.name}`\n")
-    content_lines.append("## Filetree\n")
-    content_lines.append("```text")
-    content_lines.append(f"{base_dir.name}/")
-    content_lines.append(generate_filetree(base_dir, base_dir, allowed_exts).rstrip())
-    content_lines.append("```\n")
-    content_lines.append("## Filecontent\n")
+    content_lines = [
+        f"# Codebase: `{base_dir.name}`\n",
+        "## Filetree\n",
+        "```text",
+        f"{base_dir.name}/",
+        build_tree(base_dir, base_dir, allowed_exts).rstrip(),
+        "```\n",
+        "## Filecontent\n",
+    ]
 
     for root, dirs, files in os.walk(base_dir):
         root_path = Path(root)
-        dirs[:] = [d for d in dirs if not ignore(root_path / d, base_dir, allowed_exts)]
+        dirs[:] = [
+            d for d in dirs if not is_ignored(root_path / d, base_dir, allowed_exts)
+        ]
 
         for file in sorted(files):
             file_path = root_path / file
             relative_path = ""
             file_size_kb = file_path.stat().st_size / 1024
 
-            if file_size_kb > 500:
+            if file_size_kb > MAX_FILE_SIZE_KB:
                 content_lines.append(f"### File: `{relative_path}`\n")
                 content_lines.append(
-                    f"[File omitted: Exceeds size limit of 500KB ({file_size_kb:.1f} KB)]\n"
+                    f"[File omitted: Exceeds size limit of {MAX_FILE_SIZE_KB}KB "
+                    f"({file_size_kb:.1f} KB)]\n"
                 )
                 continue
 
-            if not ignore(file_path, base_dir, allowed_exts):
+            if not is_ignored(file_path, base_dir, allowed_exts):
                 try:
                     relative_path = file_path.relative_to(base_dir)
                     file_ext = file_path.suffix.lstrip(".") or "text"
@@ -201,24 +279,37 @@ def generate_markdown(base_dir_path: str, output_file: str, allowed_exts=None) -
         print("Success")
 
 
-if __name__ == "__main__":
-    TARGET_DIRECTORY = "."
-    OUTPUT_FILENAME = "packed.md"
-    parser = argparse.ArgumentParser(description="Pack codebase into a Markdown file")
+def parse_extensions(extensions: Optional[Sequence[str]]) -> Optional[set[str]]:
+    """Normalise ``-e`` arguments to lowercase extensions with a leading dot.
 
+    ``None`` or an empty list means "no whitelist" and returns ``None``.
+    """
+    if not extensions:
+        return None
+    return {f".{ext.lstrip('.')}".lower() for ext in extensions}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create the command-line parser."""
+    parser = argparse.ArgumentParser(description="Pack codebase into a Markdown file")
     parser.add_argument(
         "dir", nargs="?", default=".", help="Target directory (default: current)"
     )
-
     parser.add_argument(
         "-e", "--ext", nargs="*", help="Filter by extensions (e.g., -e py md tsx)"
     )
+    return parser
 
-    args = parser.parse_args()
 
-    allowed_extensions = None
-    if args.ext:
-        allowed_extensions = {f".{ext.lstrip('.')}".lower() for ext in args.ext}
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Run the command-line interface and return the exit code."""
+    args = build_parser().parse_args(argv)
+    allowed_exts = parse_extensions(args.ext)
 
     print("Generating")
-    generate_markdown(args.dir, OUTPUT_FILENAME, allowed_extensions)
+    generate_markdown(args.dir, OUTPUT_FILENAME, allowed_exts)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

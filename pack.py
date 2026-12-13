@@ -16,7 +16,7 @@ import subprocess
 import sys
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence, Union
 
 import pathspec
 
@@ -104,7 +104,7 @@ def load_gitignore(dir_path: Path) -> Optional[pathspec.PathSpec]:
 
 
 def is_gitignored(path: Path, is_dir: bool, base_dir: Path) -> bool:
-    """Check ``path`` against every ``.gitignore`` from its directory up to ``base_dir``.
+    """Check ``path`` against each ``.gitignore`` from its directory up to ``base_dir``.
 
     The search starts at ``path`` itself for directories and at its parent for
     files. Patterns are matched against the path relative to the directory that
@@ -213,16 +213,44 @@ def copy_to_clipboard(text: str) -> bool:
         return False
 
 
-def generate_markdown(
-    base_dir_path: str, output_file: str, allowed_exts: Optional[set[str]] = None
-) -> None:
-    """Pack ``base_dir_path`` into ``output_file`` and copy the result to the clipboard."""
-    base_dir = Path(base_dir_path).resolve()
+def render_file_section(
+    relative_path: Union[str, Path], language: str, content: str
+) -> list[str]:
+    """Return the Markdown lines for one packed file."""
+    return [
+        f"### File: `{relative_path}`\n",
+        f"````{language}",
+        content,
+        "````\n",
+    ]
 
-    if not base_dir.is_dir():
-        print(f"Directory '{base_dir_path}' does not exist")
-        return
 
+def render_omitted_section(
+    relative_path: Union[str, Path], size_kb: float
+) -> list[str]:
+    """Return the Markdown lines for a file that exceeds :data:`MAX_FILE_SIZE_KB`."""
+    return [
+        f"### File: `{relative_path}`\n",
+        f"[File omitted: Exceeds size limit of {MAX_FILE_SIZE_KB}KB "
+        f"({size_kb:.1f} KB)]\n",
+    ]
+
+
+def _print_skip(relative_path: Path) -> None:
+    print(f"Skip {relative_path}")
+
+
+def pack_codebase(
+    base_dir: Path,
+    allowed_exts: Optional[set[str]] = None,
+    on_skip: Callable[[Path], None] = _print_skip,
+) -> str:
+    """Return the packed Markdown for the directory ``base_dir``.
+
+    Files that are not valid UTF-8 are left out and reported through
+    ``on_skip`` (by default ``Skip <path>`` is printed) as soon as they are hit.
+    """
+    base_dir = Path(base_dir).resolve()
     content_lines = [
         f"# Codebase: `{base_dir.name}`\n",
         "## Filetree\n",
@@ -245,38 +273,30 @@ def generate_markdown(
             file_size_kb = file_path.stat().st_size / 1024
 
             if file_size_kb > MAX_FILE_SIZE_KB:
-                content_lines.append(f"### File: `{relative_path}`\n")
-                content_lines.append(
-                    f"[File omitted: Exceeds size limit of {MAX_FILE_SIZE_KB}KB "
-                    f"({file_size_kb:.1f} KB)]\n"
-                )
+                content_lines += render_omitted_section(relative_path, file_size_kb)
                 continue
 
-            if not is_ignored(file_path, base_dir, allowed_exts):
-                try:
-                    relative_path = file_path.relative_to(base_dir)
-                    file_ext = file_path.suffix.lstrip(".") or "text"
+            if is_ignored(file_path, base_dir, allowed_exts):
+                continue
 
-                    with open(file_path, "r", encoding="utf-8") as in_f:
-                        file_content = in_f.read()
+            relative_path = file_path.relative_to(base_dir)
+            language = file_path.suffix.lstrip(".") or "text"
+            try:
+                with open(file_path, "r", encoding="utf-8") as f:
+                    content = f.read()
+            except UnicodeDecodeError:
+                on_skip(relative_path)
+                continue
 
-                    content_lines.append(f"### File: `{relative_path}`\n")
-                    content_lines.append(f"````{file_ext}")
-                    content_lines.append(file_content)
-                    content_lines.append("````\n")
+            content_lines += render_file_section(relative_path, language, content)
 
-                except UnicodeDecodeError:
-                    print(f"Skip {relative_path}")
+    return "\n".join(content_lines)
 
-    final_markdown = "\n".join(content_lines)
 
-    with open(output_file, "w", encoding="utf-8") as out_f:
-        out_f.write(final_markdown)
-    print("Generated")
-
-    print("Copy to Clipboard")
-    if copy_to_clipboard(final_markdown):
-        print("Success")
+def write_output(markdown: str, output_file: str) -> None:
+    """Write ``markdown`` to ``output_file`` as UTF-8 text."""
+    with open(output_file, "w", encoding="utf-8") as f:
+        f.write(markdown)
 
 
 def parse_extensions(extensions: Optional[Sequence[str]]) -> Optional[set[str]]:
@@ -307,7 +327,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     allowed_exts = parse_extensions(args.ext)
 
     print("Generating")
-    generate_markdown(args.dir, OUTPUT_FILENAME, allowed_exts)
+    base_dir = Path(args.dir).resolve()
+    if not base_dir.is_dir():
+        print(f"Directory '{args.dir}' does not exist")
+        return 0
+
+    markdown = pack_codebase(base_dir, allowed_exts)
+    write_output(markdown, OUTPUT_FILENAME)
+    print("Generated")
+
+    print("Copy to Clipboard")
+    if copy_to_clipboard(markdown):
+        print("Success")
     return 0
 
 

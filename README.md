@@ -144,7 +144,7 @@ code-pack/
 ├── tests/test_pack.py          # unittest suite (filters, .gitignore, tree, fences, CLI)
 ├── examples/packed.md          # output of `python pack.py . -e py md` on this repository
 ├── pyproject.toml              # package metadata and the `pack` console script
-├── .github/workflows/tests.yml # CI: Ubuntu (Python 3.9/3.11/3.13), macOS (3.11/3.13)
+├── .github/workflows/tests.yml # CI: Ubuntu 22.04 (Python 3.9), Ubuntu + macOS (3.11/3.13)
 └── LICENSE
 ```
 

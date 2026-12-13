@@ -185,6 +185,70 @@ class ParseExtensionsTest(unittest.TestCase):
         )
 
 
+class ConstantsTest(unittest.TestCase):
+    def test_ignore_dirs(self) -> None:
+        self.assertEqual(
+            pack.IGNORE_DIRS,
+            {
+                ".git",
+                ".idea",
+                ".vscode",
+                "__pycache__",
+                "venv",
+                "env",
+                "node_modules",
+                "lib",
+                "dist",
+                "build",
+                "out",
+                "target",
+                "data",
+                "figures",
+                "assets",
+                "public",
+                "docs",
+                "logs",
+            },
+        )
+
+    def test_ignore_exts(self) -> None:
+        self.assertEqual(
+            pack.IGNORE_EXTS,
+            {
+                ".pyc",
+                ".pyo",
+                ".pyd",
+                ".so",
+                ".dll",
+                ".class",
+                ".exe",
+                ".png",
+                ".jpg",
+                ".jpeg",
+                ".gif",
+                ".pdf",
+                ".zip",
+                ".tar",
+                ".gz",
+                ".csv",
+                ".tsv",
+                ".jsonl",
+                ".parquet",
+                ".npy",
+                ".npz",
+                ".sqlite",
+                ".db",
+                ".lock",
+                ".yaml",
+                ".json",
+            },
+        )
+
+    def test_limits(self) -> None:
+        self.assertEqual(pack.OUTPUT_FILENAME, "packed.md")
+        self.assertEqual(pack.MAX_FILE_SIZE_KB, 500)
+
+
 class IsIgnoredTest(TempDirTestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -258,6 +322,13 @@ class GitignoreTest(TempDirTestCase):
         self.assertTrue(pack.is_ignored(base / "out", base))
         self.assertFalse(pack.is_ignored(base / "src/out", base))
 
+    def test_gitignore_above_the_target_is_not_read(self) -> None:
+        outer = self.make_fixture("outer", {".gitignore": "*.py\n", "proj/a.py": ""})
+        base = outer / "proj"
+
+        self.assertFalse(pack.is_ignored(base / "a.py", base))
+        self.assertEqual(pack.build_tree(base, base), "└── a.py\n")
+
 
 class BuildTreeTest(TempDirTestCase):
     def test_directories_first_then_case_insensitive_names(self) -> None:
@@ -320,6 +391,43 @@ class PackCodebaseTest(TempDirTestCase):
 
         self.assertNotIn("dangling.py", markdown)
         self.assertIn("### File: `ok.py`", markdown)
+
+    def test_symlinked_directories_appear_in_the_tree_only(self) -> None:
+        outside = self.make_fixture("outside", {"r.py": "r = 1\n"})
+        base = self.make_fixture("project", {"ok.py": "ok = 1\n"})
+        os.symlink(outside, base / "link", target_is_directory=True)
+
+        self.assertEqual(
+            pack.build_tree(base, base), "├── link\n│   └── r.py\n└── ok.py\n"
+        )
+        markdown = pack.pack_codebase(base)
+        self.assertNotIn("### File: `link/r.py`", markdown)
+        self.assertIn("### File: `ok.py`", markdown)
+
+    def test_content_follows_the_walk_order_of_directories(self) -> None:
+        base = self.make_fixture(
+            "project", {"a/x.py": "", "b/y.py": "", "c/z.py": "", "top.py": ""}
+        )
+        real_walk = os.walk
+
+        def reversed_walk(top, **kwargs):
+            for root, dirs, files in real_walk(top, **kwargs):
+                dirs.sort(reverse=True)
+                yield root, dirs, files
+
+        with mock.patch.object(pack.os, "walk", reversed_walk):
+            markdown = pack.pack_codebase(base)
+
+        headers = [line for line in markdown.splitlines() if line.startswith("### ")]
+        self.assertEqual(
+            headers,
+            [
+                "### File: `top.py`",
+                "### File: `c/z.py`",
+                "### File: `b/y.py`",
+                "### File: `a/x.py`",
+            ],
+        )
 
     def test_file_at_the_size_limit_is_included(self) -> None:
         base = self.make_fixture(
@@ -393,6 +501,25 @@ class CopyToClipboardTest(unittest.TestCase):
         )
 
 
+class BuildParserTest(unittest.TestCase):
+    def test_description_and_help_texts(self) -> None:
+        parser = pack.build_parser()
+        actions = {action.dest: action for action in parser._actions}
+
+        self.assertEqual(parser.description, "Pack codebase into a Markdown file")
+        self.assertEqual(actions["dir"].help, "Target directory (default: current)")
+        self.assertEqual(
+            actions["ext"].help, "Filter by extensions (e.g., -e py md tsx)"
+        )
+        self.assertEqual(actions["ext"].option_strings, ["-e", "--ext"])
+
+    def test_defaults(self) -> None:
+        args = pack.build_parser().parse_args([])
+        self.assertEqual(args.dir, ".")
+        self.assertIsNone(args.ext)
+        self.assertEqual(pack.build_parser().parse_args(["-e"]).ext, [])
+
+
 class MainTest(TempDirTestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -428,6 +555,26 @@ class MainTest(TempDirTestCase):
         output = (self.cwd / pack.OUTPUT_FILENAME).read_text(encoding="utf-8")
         headers = [line for line in output.splitlines() if line.startswith("### ")]
         self.assertEqual(headers, ["### File: `a/top.go`", "### File: `a/b/mid.rs`"])
+
+    def test_bare_extension_flag_disables_the_filter(self) -> None:
+        base = self.make_fixture("edge_cases", EDGE_CASES)
+
+        self.run_main([str(base), "-e"])
+
+        output = (self.cwd / pack.OUTPUT_FILENAME).read_text(encoding="utf-8")
+        self.assertEqual(output, EXPECTED_EDGE_CASES)
+
+    def test_undecodable_file_is_reported_on_stdout(self) -> None:
+        base = self.make_fixture("project", {"ok.py": "ok = 1\n"})
+        (base / "blob.bin").write_bytes(b"\xff\xfe\x00\x80binary")
+
+        exit_code, stdout, _ = self.run_main([str(base)])
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(
+            stdout,
+            "Generating\nSkip blob.bin\nGenerated\nCopy to Clipboard\nSuccess\n",
+        )
 
     def test_clipboard_failure_skips_success_message(self) -> None:
         base = self.make_fixture("edge_cases", EDGE_CASES)

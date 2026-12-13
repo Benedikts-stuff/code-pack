@@ -40,7 +40,7 @@ Pasting a project into a chat-based LLM file by file is slow, and it drags in lo
 
 ## Highlights
 
-- **`.gitignore`-aware at every level**: each `.gitignore` from a file's directory up to the target root is applied with [pathspec](https://github.com/cpburnz/python-pathspec), including negations (`!important.tmp`) and anchored patterns (`/rootonly.txt`).
+- **`.gitignore`-aware at every level**: each `.gitignore` from a file's directory up to the target root is applied with [pathspec](https://github.com/cpburnz/python-pathspec), including negations within a file (`!important.tmp`) and anchored patterns (`/rootonly.txt`).
 - **Sensible defaults**: dotfiles and dot-directories (`.env`, `.git`, `.venv`) are never packed, nor are 18 directory names (`node_modules`, `build`, `dist`, `venv`, ...) and 26 binary, data and lockfile extensions (images, archives, `.csv`, `.parquet`, `.lock`, `.json`, `.yaml`, ...). Files over 500 KB are replaced by a one-line placeholder.
 - **Extension whitelist**: `pack -e py md tsx` keeps only those file types (case-insensitive, leading dot optional).
 - **Markdown that stays valid**: every file sits in a code fence labelled with its extension, and the fence grows whenever a file contains backtick fences of its own, so packed Markdown files cannot break the document.
@@ -119,6 +119,7 @@ Everything lives in [`pack.py`](pack.py). The same `is_ignored()` check decides 
 
 - The built-in directory list also skips `lib/`, `public/`, `docs/`, `assets/`, `data/`, `out/` and `target/`, even when they contain source code.
 - Only `.gitignore` files inside the target directory are read; parent directories, `.git/info/exclude` and global excludes are not.
+- A negation (`!pattern`) only re-includes files excluded by the same `.gitignore`; unlike git, it cannot override a pattern from a parent directory's `.gitignore`.
 - Dotfiles are skipped, but secrets stored in regular files are packed like any other file.
 - The file contents follow the directory walk (files sorted, subdirectories in filesystem order), so their order can differ from the tree.
 - The tree follows symlinked directories, the file contents do not.
@@ -162,7 +163,7 @@ code-pack/
 ├── tests/test_pack.py          # unittest suite (filters, .gitignore, tree, fences, CLI)
 ├── examples/packed.md          # output of `python pack.py . -e py md` on this repository
 ├── pyproject.toml              # package metadata and the `pack` console script
-├── .github/workflows/tests.yml # CI: Ubuntu and macOS, Python 3.9 to 3.13
+├── .github/workflows/tests.yml # CI: Ubuntu (Python 3.9/3.11/3.13), macOS (3.11/3.13)
 └── LICENSE
 ```
 
@@ -747,6 +748,70 @@ class ParseExtensionsTest(unittest.TestCase):
         )
 
 
+class ConstantsTest(unittest.TestCase):
+    def test_ignore_dirs(self) -> None:
+        self.assertEqual(
+            pack.IGNORE_DIRS,
+            {
+                ".git",
+                ".idea",
+                ".vscode",
+                "__pycache__",
+                "venv",
+                "env",
+                "node_modules",
+                "lib",
+                "dist",
+                "build",
+                "out",
+                "target",
+                "data",
+                "figures",
+                "assets",
+                "public",
+                "docs",
+                "logs",
+            },
+        )
+
+    def test_ignore_exts(self) -> None:
+        self.assertEqual(
+            pack.IGNORE_EXTS,
+            {
+                ".pyc",
+                ".pyo",
+                ".pyd",
+                ".so",
+                ".dll",
+                ".class",
+                ".exe",
+                ".png",
+                ".jpg",
+                ".jpeg",
+                ".gif",
+                ".pdf",
+                ".zip",
+                ".tar",
+                ".gz",
+                ".csv",
+                ".tsv",
+                ".jsonl",
+                ".parquet",
+                ".npy",
+                ".npz",
+                ".sqlite",
+                ".db",
+                ".lock",
+                ".yaml",
+                ".json",
+            },
+        )
+
+    def test_limits(self) -> None:
+        self.assertEqual(pack.OUTPUT_FILENAME, "packed.md")
+        self.assertEqual(pack.MAX_FILE_SIZE_KB, 500)
+
+
 class IsIgnoredTest(TempDirTestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -820,6 +885,13 @@ class GitignoreTest(TempDirTestCase):
         self.assertTrue(pack.is_ignored(base / "out", base))
         self.assertFalse(pack.is_ignored(base / "src/out", base))
 
+    def test_gitignore_above_the_target_is_not_read(self) -> None:
+        outer = self.make_fixture("outer", {".gitignore": "*.py\n", "proj/a.py": ""})
+        base = outer / "proj"
+
+        self.assertFalse(pack.is_ignored(base / "a.py", base))
+        self.assertEqual(pack.build_tree(base, base), "└── a.py\n")
+
 
 class BuildTreeTest(TempDirTestCase):
     def test_directories_first_then_case_insensitive_names(self) -> None:
@@ -882,6 +954,43 @@ class PackCodebaseTest(TempDirTestCase):
 
         self.assertNotIn("dangling.py", markdown)
         self.assertIn("### File: `ok.py`", markdown)
+
+    def test_symlinked_directories_appear_in_the_tree_only(self) -> None:
+        outside = self.make_fixture("outside", {"r.py": "r = 1\n"})
+        base = self.make_fixture("project", {"ok.py": "ok = 1\n"})
+        os.symlink(outside, base / "link", target_is_directory=True)
+
+        self.assertEqual(
+            pack.build_tree(base, base), "├── link\n│   └── r.py\n└── ok.py\n"
+        )
+        markdown = pack.pack_codebase(base)
+        self.assertNotIn("### File: `link/r.py`", markdown)
+        self.assertIn("### File: `ok.py`", markdown)
+
+    def test_content_follows_the_walk_order_of_directories(self) -> None:
+        base = self.make_fixture(
+            "project", {"a/x.py": "", "b/y.py": "", "c/z.py": "", "top.py": ""}
+        )
+        real_walk = os.walk
+
+        def reversed_walk(top, **kwargs):
+            for root, dirs, files in real_walk(top, **kwargs):
+                dirs.sort(reverse=True)
+                yield root, dirs, files
+
+        with mock.patch.object(pack.os, "walk", reversed_walk):
+            markdown = pack.pack_codebase(base)
+
+        headers = [line for line in markdown.splitlines() if line.startswith("### ")]
+        self.assertEqual(
+            headers,
+            [
+                "### File: `top.py`",
+                "### File: `c/z.py`",
+                "### File: `b/y.py`",
+                "### File: `a/x.py`",
+            ],
+        )
 
     def test_file_at_the_size_limit_is_included(self) -> None:
         base = self.make_fixture(
@@ -955,6 +1064,25 @@ class CopyToClipboardTest(unittest.TestCase):
         )
 
 
+class BuildParserTest(unittest.TestCase):
+    def test_description_and_help_texts(self) -> None:
+        parser = pack.build_parser()
+        actions = {action.dest: action for action in parser._actions}
+
+        self.assertEqual(parser.description, "Pack codebase into a Markdown file")
+        self.assertEqual(actions["dir"].help, "Target directory (default: current)")
+        self.assertEqual(
+            actions["ext"].help, "Filter by extensions (e.g., -e py md tsx)"
+        )
+        self.assertEqual(actions["ext"].option_strings, ["-e", "--ext"])
+
+    def test_defaults(self) -> None:
+        args = pack.build_parser().parse_args([])
+        self.assertEqual(args.dir, ".")
+        self.assertIsNone(args.ext)
+        self.assertEqual(pack.build_parser().parse_args(["-e"]).ext, [])
+
+
 class MainTest(TempDirTestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -990,6 +1118,26 @@ class MainTest(TempDirTestCase):
         output = (self.cwd / pack.OUTPUT_FILENAME).read_text(encoding="utf-8")
         headers = [line for line in output.splitlines() if line.startswith("### ")]
         self.assertEqual(headers, ["### File: `a/top.go`", "### File: `a/b/mid.rs`"])
+
+    def test_bare_extension_flag_disables_the_filter(self) -> None:
+        base = self.make_fixture("edge_cases", EDGE_CASES)
+
+        self.run_main([str(base), "-e"])
+
+        output = (self.cwd / pack.OUTPUT_FILENAME).read_text(encoding="utf-8")
+        self.assertEqual(output, EXPECTED_EDGE_CASES)
+
+    def test_undecodable_file_is_reported_on_stdout(self) -> None:
+        base = self.make_fixture("project", {"ok.py": "ok = 1\n"})
+        (base / "blob.bin").write_bytes(b"\xff\xfe\x00\x80binary")
+
+        exit_code, stdout, _ = self.run_main([str(base)])
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(
+            stdout,
+            "Generating\nSkip blob.bin\nGenerated\nCopy to Clipboard\nSuccess\n",
+        )
 
     def test_clipboard_failure_skips_success_message(self) -> None:
         base = self.make_fixture("edge_cases", EDGE_CASES)

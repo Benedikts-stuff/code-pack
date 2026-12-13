@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from functools import lru_cache
@@ -81,6 +82,12 @@ IGNORE_EXTS = frozenset(
         ".json",
     }
 )
+
+#: Shortest backtick fence around file contents.
+MIN_FENCE_LENGTH = 4
+
+# A line that could close a backtick fence: up to three spaces, then backticks.
+_FENCE_LINE = re.compile(r"^ {0,3}(`+)", re.MULTILINE)
 
 # Glyphs of the ASCII file tree.
 TREE_BRANCH = "├── "
@@ -213,13 +220,25 @@ def copy_to_clipboard(text: str) -> bool:
         return False
 
 
+def code_fence(content: str) -> str:
+    """Return a backtick fence that ``content`` cannot close early.
+
+    The fence has :data:`MIN_FENCE_LENGTH` backticks, or one more than the
+    longest backtick run that starts a line of ``content`` (after at most three
+    spaces), since only such lines can close a Markdown code fence.
+    """
+    longest = max((len(m.group(1)) for m in _FENCE_LINE.finditer(content)), default=0)
+    return "`" * max(MIN_FENCE_LENGTH, longest + 1)
+
+
 def render_file_section(relative_path: Path, language: str, content: str) -> list[str]:
     """Return the Markdown lines for one packed file."""
+    fence = code_fence(content)
     return [
         f"### File: `{relative_path}`\n",
-        f"````{language}",
+        f"{fence}{language}",
         content,
-        "````\n",
+        f"{fence}\n",
     ]
 
 

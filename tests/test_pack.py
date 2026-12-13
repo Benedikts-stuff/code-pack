@@ -62,12 +62,12 @@ edge_cases/
 
 ### File: `fence.md`
 
-````md
+`````md
 ````
 four backticks
 ````
 
-````
+`````
 
 ### File: `multi.tar.gz.txt`
 
@@ -273,6 +273,20 @@ class BuildTreeTest(TempDirTestCase):
         base = self.make_fixture("project", {"a.py": "", "b.md": "", "sub/c.md": ""})
         expected = "├── sub\n└── a.py\n"
         self.assertEqual(pack.build_tree(base, base, {".py"}), expected)
+
+
+class CodeFenceTest(unittest.TestCase):
+    def test_default_fence_has_four_backticks(self) -> None:
+        self.assertEqual(pack.code_fence("x = 1\n"), "````")
+        self.assertEqual(pack.code_fence("```py\ncode\n```\n"), "````")
+
+    def test_fence_outgrows_backtick_runs_at_line_start(self) -> None:
+        self.assertEqual(pack.code_fence("````\ncode\n````\n"), "`````")
+        self.assertEqual(pack.code_fence("text\n   ``````md\n"), "```````")
+
+    def test_inline_and_indented_backticks_do_not_count(self) -> None:
+        self.assertEqual(pack.code_fence("a ````` b\n"), "````")
+        self.assertEqual(pack.code_fence("    `````\n"), "````")
 
 
 class PackCodebaseTest(TempDirTestCase):

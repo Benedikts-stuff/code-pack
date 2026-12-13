@@ -16,7 +16,7 @@ import subprocess
 import sys
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable, Optional, Sequence, Union
+from typing import Callable, Optional, Sequence
 
 import pathspec
 
@@ -213,9 +213,7 @@ def copy_to_clipboard(text: str) -> bool:
         return False
 
 
-def render_file_section(
-    relative_path: Union[str, Path], language: str, content: str
-) -> list[str]:
+def render_file_section(relative_path: Path, language: str, content: str) -> list[str]:
     """Return the Markdown lines for one packed file."""
     return [
         f"### File: `{relative_path}`\n",
@@ -225,9 +223,7 @@ def render_file_section(
     ]
 
 
-def render_omitted_section(
-    relative_path: Union[str, Path], size_kb: float
-) -> list[str]:
+def render_omitted_section(relative_path: Path, size_kb: float) -> list[str]:
     """Return the Markdown lines for a file that exceeds :data:`MAX_FILE_SIZE_KB`."""
     return [
         f"### File: `{relative_path}`\n",
@@ -269,17 +265,15 @@ def pack_codebase(
 
         for file in sorted(files):
             file_path = root_path / file
-            relative_path = ""
-            file_size_kb = file_path.stat().st_size / 1024
-
-            if file_size_kb > MAX_FILE_SIZE_KB:
-                content_lines += render_omitted_section(relative_path, file_size_kb)
-                continue
-
             if is_ignored(file_path, base_dir, allowed_exts):
                 continue
 
             relative_path = file_path.relative_to(base_dir)
+            file_size_kb = file_path.stat().st_size / 1024
+            if file_size_kb > MAX_FILE_SIZE_KB:
+                content_lines += render_omitted_section(relative_path, file_size_kb)
+                continue
+
             language = file_path.suffix.lstrip(".") or "text"
             try:
                 with open(file_path, "r", encoding="utf-8") as f:

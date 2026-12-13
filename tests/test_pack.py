@@ -299,6 +299,32 @@ class PackCodebaseTest(TempDirTestCase):
         self.assertIn("### File: `exact.txt`", markdown)
         self.assertNotIn("File omitted", markdown)
 
+    def test_oversized_file_placeholder_names_the_file(self) -> None:
+        base = self.make_fixture("project", {"big/large.txt": "x" * (600 * 1024)})
+
+        markdown = pack.pack_codebase(base)
+
+        self.assertIn(
+            "### File: `big/large.txt`\n\n"
+            "[File omitted: Exceeds size limit of 500KB (600.0 KB)]\n",
+            markdown,
+        )
+
+    def test_ignore_rules_apply_before_the_size_limit(self) -> None:
+        base = self.make_fixture(
+            "project",
+            {
+                "large.csv": "y" * (520 * 1024),
+                "large.txt": "x" * (600 * 1024),
+                "small.py": "s = 1\n",
+            },
+        )
+
+        self.assertNotIn("large.csv", pack.pack_codebase(base))
+        filtered = pack.pack_codebase(base, {".py"})
+        self.assertNotIn("File omitted", filtered)
+        self.assertIn("### File: `small.py`", filtered)
+
 
 class CopyToClipboardTest(unittest.TestCase):
     def copy_on(self, platform: str, run: mock.Mock) -> bool:

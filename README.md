@@ -21,7 +21,7 @@ Pasting a project into a chat-based LLM file by file is slow, and it drags in lo
 
 ## Highlights
 
-- **`.gitignore`-aware at every level**: each `.gitignore` from a file's directory up to the target root is applied with [pathspec](https://github.com/cpburnz/python-pathspec), including negations (`!important.tmp`) and anchored patterns (`/rootonly.txt`).
+- **`.gitignore`-aware at every level**: each `.gitignore` from a file's directory up to the target root is applied with [pathspec](https://github.com/cpburnz/python-pathspec), including negations within a file (`!important.tmp`) and anchored patterns (`/rootonly.txt`).
 - **Sensible defaults**: dotfiles and dot-directories (`.env`, `.git`, `.venv`) are never packed, nor are 18 directory names (`node_modules`, `build`, `dist`, `venv`, ...) and 26 binary, data and lockfile extensions (images, archives, `.csv`, `.parquet`, `.lock`, `.json`, `.yaml`, ...). Files over 500 KB are replaced by a one-line placeholder.
 - **Extension whitelist**: `pack -e py md tsx` keeps only those file types (case-insensitive, leading dot optional).
 - **Markdown that stays valid**: every file sits in a code fence labelled with its extension, and the fence grows whenever a file contains backtick fences of its own, so packed Markdown files cannot break the document.
@@ -100,6 +100,7 @@ Everything lives in [`pack.py`](pack.py). The same `is_ignored()` check decides 
 
 - The built-in directory list also skips `lib/`, `public/`, `docs/`, `assets/`, `data/`, `out/` and `target/`, even when they contain source code.
 - Only `.gitignore` files inside the target directory are read; parent directories, `.git/info/exclude` and global excludes are not.
+- A negation (`!pattern`) only re-includes files excluded by the same `.gitignore`; unlike git, it cannot override a pattern from a parent directory's `.gitignore`.
 - Dotfiles are skipped, but secrets stored in regular files are packed like any other file.
 - The file contents follow the directory walk (files sorted, subdirectories in filesystem order), so their order can differ from the tree.
 - The tree follows symlinked directories, the file contents do not.
@@ -143,7 +144,7 @@ code-pack/
 ├── tests/test_pack.py          # unittest suite (filters, .gitignore, tree, fences, CLI)
 ├── examples/packed.md          # output of `python pack.py . -e py md` on this repository
 ├── pyproject.toml              # package metadata and the `pack` console script
-├── .github/workflows/tests.yml # CI: Ubuntu and macOS, Python 3.9 to 3.13
+├── .github/workflows/tests.yml # CI: Ubuntu (Python 3.9/3.11/3.13), macOS (3.11/3.13)
 └── LICENSE
 ```
 

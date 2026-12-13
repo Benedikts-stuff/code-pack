@@ -439,12 +439,21 @@ class MainTest(TempDirTestCase):
     def test_missing_directory(self) -> None:
         exit_code, stdout, copy = self.run_main(["does_not_exist"])
 
-        self.assertEqual(exit_code, 0)
+        self.assertEqual(exit_code, 1)
         self.assertEqual(
             stdout, "Generating\nDirectory 'does_not_exist' does not exist\n"
         )
         self.assertFalse((self.cwd / pack.OUTPUT_FILENAME).exists())
         copy.assert_not_called()
+
+    def test_file_instead_of_directory(self) -> None:
+        (self.cwd / "notes.txt").write_text("text\n", encoding="utf-8")
+
+        exit_code, stdout, _ = self.run_main(["notes.txt"])
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(stdout, "Generating\nDirectory 'notes.txt' does not exist\n")
+        self.assertFalse((self.cwd / pack.OUTPUT_FILENAME).exists())
 
 
 if __name__ == "__main__":

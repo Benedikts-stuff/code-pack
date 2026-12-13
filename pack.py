@@ -340,7 +340,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """Run the command-line interface and return the exit code."""
+    """Run the command-line interface.
+
+    Returns 0 on success and 1 if the target is not a directory.
+    """
     args = build_parser().parse_args(argv)
     allowed_exts = parse_extensions(args.ext)
 
@@ -348,7 +351,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     base_dir = Path(args.dir).resolve()
     if not base_dir.is_dir():
         print(f"Directory '{args.dir}' does not exist")
-        return 0
+        return 1
 
     markdown = pack_codebase(base_dir, allowed_exts)
     write_output(markdown, OUTPUT_FILENAME)

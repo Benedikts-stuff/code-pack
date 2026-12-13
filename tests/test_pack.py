@@ -212,6 +212,13 @@ class IsIgnoredTest(TempDirTestCase):
         self.assertTrue(self.ignored(".env"))
         self.assertTrue(self.ignored(".hidden"))
 
+    def test_broken_symlinks_and_special_files_are_ignored(self) -> None:
+        os.symlink(self.base / "missing.py", self.base / "dangling.py")
+        self.assertTrue(self.ignored("dangling.py"))
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(self.base / "pipe.py")
+            self.assertTrue(self.ignored("pipe.py"))
+
     def test_output_file_is_ignored_anywhere(self) -> None:
         self.assertTrue(self.ignored("packed.md"))
         self.assertTrue(self.ignored("src/packed.md"))
@@ -304,6 +311,15 @@ class PackCodebaseTest(TempDirTestCase):
         self.assertEqual(skipped, [Path("blob.bin")])
         self.assertIn("### File: `ok.py`", markdown)
         self.assertNotIn("### File: `blob.bin`", markdown)
+
+    def test_broken_symlinks_are_skipped(self) -> None:
+        base = self.make_fixture("project", {"ok.py": "ok = 1\n"})
+        os.symlink(base / "missing.py", base / "dangling.py")
+
+        markdown = pack.pack_codebase(base)
+
+        self.assertNotIn("dangling.py", markdown)
+        self.assertIn("### File: `ok.py`", markdown)
 
     def test_file_at_the_size_limit_is_included(self) -> None:
         base = self.make_fixture(

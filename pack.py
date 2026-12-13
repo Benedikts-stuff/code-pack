@@ -146,10 +146,11 @@ def is_ignored(
     """Decide whether ``path`` is left out of the tree and the file contents.
 
     Checks, in order: dot names, the output file name, :data:`IGNORE_DIRS`
-    (directories only), :data:`IGNORE_EXTS` and the ``allowed_exts`` whitelist
-    (files only, case-insensitive), and finally the ``.gitignore`` chain up to
-    ``base_dir``. ``allowed_exts`` holds lowercase extensions with a leading
-    dot; ``None`` disables the whitelist.
+    (directories only), entries that are neither a directory nor a regular
+    file (such as broken symlinks), :data:`IGNORE_EXTS` and the
+    ``allowed_exts`` whitelist (files only, case-insensitive), and finally the
+    ``.gitignore`` chain up to ``base_dir``. ``allowed_exts`` holds lowercase
+    extensions with a leading dot; ``None`` disables the whitelist.
     """
     name = path.name
     if name.startswith(".") and name not in (".", ".."):
@@ -162,6 +163,10 @@ def is_ignored(
         return True
 
     is_file = path.is_file()
+    if not is_dir and not is_file:
+        # Broken symlinks and special files (FIFOs, sockets, devices).
+        return True
+
     suffix = path.suffix.lower()
     if is_file and suffix in IGNORE_EXTS:
         return True
